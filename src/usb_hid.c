@@ -4,11 +4,13 @@
 #include <zmk/usb.h>
 
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 static const struct device *raw_hid_dev;
 
 static K_SEM_DEFINE(hid_sem, 1, 1);
+static uint8_t report[CONFIG_RAW_HID_REPORT_SIZE];
 
 static void in_ready_cb(const struct device *dev) { k_sem_give(&hid_sem); }
 
@@ -50,8 +52,8 @@ static void send_report(const uint8_t *data, uint8_t len) {
     k_sem_take(&hid_sem, K_MSEC(30));
 
     LOG_INF("USB - Sending Raw HID report of length %i", len);
-    uint8_t report[CONFIG_RAW_HID_REPORT_SIZE] = {0};
-    memcpy(report, data, len);
+    memset(report, 0, sizeof(report));
+    memcpy(report, data, MIN(len, sizeof(report)));
     LOG_HEXDUMP_DBG(report, CONFIG_RAW_HID_REPORT_SIZE, "USB - Sending Raw HID report");
 
     int err = hid_int_ep_write(raw_hid_dev, report, CONFIG_RAW_HID_REPORT_SIZE, NULL);
