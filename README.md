@@ -73,6 +73,32 @@ ZMK_SUBSCRIPTION(process_raw_hid_event, raw_hid_received_event);
 | `CONFIG_RAW_HID_REPORT_SIZE` | HID Report size (number of bytes) | 32      |
 | `CONFIG_RAW_HID_DEVICE`      | New HID device name               | HID_1   |
 
+## オリジナルとの違い
+
+このブランチ（`custom/raw-hid-custom`）は [zzeneg/zmk-raw-hid](https://github.com/zzeneg/zmk-raw-hid) の fork です。
+オリジナルからの変更点は以下のとおりです。
+
+### USB レポート送信の修正（`src/usb_hid.c`）
+
+**変更前:**
+```c
+uint8_t report[CONFIG_RAW_HID_REPORT_SIZE] = {0};  // スタック上に確保
+memcpy(report, data, len);                          // len がサイズを超えるとオーバーフロー
+```
+
+**変更後:**
+```c
+static uint8_t report[CONFIG_RAW_HID_REPORT_SIZE];  // static バッファ（スタック節約）
+memset(report, 0, sizeof(report));
+memcpy(report, data, MIN(len, sizeof(report)));      // サイズ超過分をクランプ
+```
+
+- `report` バッファをスタックローカルから `static` に変更し、毎回のスタック消費を削減。
+- `MIN()` によるクランプで、`len > CONFIG_RAW_HID_REPORT_SIZE` の場合のバッファオーバーフローを防止。
+- `<zephyr/sys/util.h>` を追加（`MIN` マクロの利用に必要）。
+
+---
+
 ## Thanks
 
 This module is heavily based on [badjeff's zmk-hid-io](https://github.com/badjeff/zmk-hid-io).
