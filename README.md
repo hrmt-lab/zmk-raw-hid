@@ -97,6 +97,24 @@ memcpy(report, data, MIN(len, sizeof(report)));      // サイズ超過分をク
 - `MIN()` によるクランプで、`len > CONFIG_RAW_HID_REPORT_SIZE` の場合のバッファオーバーフローを防止。
 - `<zephyr/sys/util.h>` を追加（`MIN` マクロの利用に必要）。
 
+### BLE notify 送信の安定化（`src/hog.c`）
+
+BLE HID over GATT 側の Raw HID uplink は、`bt_gatt_notify_cb()` の完了まで report buffer の lifetime を
+保持する必要があります。また、`DEVICE_HELLO` 後の initial push などで複数 packet が連続すると、
+notify がまだ完了していない間に次の uplink が来ることがあります。
+
+このブランチでは BLE 側の送信処理を以下の方針にしています。
+
+- `bt_gatt_notify_cb()` に関数ローカルの report buffer を渡さない。
+- report は `CONFIG_RAW_HID_REPORT_SIZE` 固定長に zero clear / clamp して送る。
+- 送信待ち packet は `k_msgq` にコピーして保持する。
+- notify 完了 callback で次の packet を送る。
+- `bt_gatt_notify_cb()` が同期的に失敗した場合も busy 状態を解除し、次 packet の処理へ進める。
+- BLE 未接続時はキュー内 packet を順に drop し、詰まりっぱなしにしない。
+
+これにより、`DEVICE_HELLO` に続く `LAYER_STATE` / `BATTERY_STATUS` などの連続 uplink が
+BLE 経由でも落ちにくくなります。wire format や report descriptor は変更していません。
+
 ---
 
 ## Thanks
