@@ -70,7 +70,7 @@ ZMK_SUBSCRIPTION(process_raw_hid_event, raw_hid_received_event);
 | `CONFIG_RAW_HID`             | Enable Raw HID module             | n       |
 | `CONFIG_RAW_HID_USAGE_PAGE`  | HID Usage Page                    | 0xFF60  |
 | `CONFIG_RAW_HID_USAGE`       | HID Usage                         | 0x61    |
-| `CONFIG_RAW_HID_REPORT_SIZE` | HID Report size (number of bytes) | 32      |
+| `CONFIG_RAW_HID_REPORT_SIZE` | HID Report size (number of bytes) | 64      |
 | `CONFIG_RAW_HID_DEVICE`      | New HID device name               | HID_1   |
 
 ## オリジナルとの違い

@@ -85,9 +85,19 @@ static ssize_t write_hids_raw_hid_report(struct bt_conn *conn, const struct bt_g
     }
 
     uint8_t *data = (uint8_t *)buf;
-    LOG_INF("BT - Received Raw HID report of length %i", len);
-    LOG_HEXDUMP_DBG(data, len, "BT - Received Raw HID report");
-    raise_raw_hid_received_event((struct raw_hid_received_event){.data = data, .length = len});
+    uint8_t *payload = data;
+    uint16_t payload_len = len;
+
+    if (len == CONFIG_RAW_HID_REPORT_SIZE + 1 && data[0] == 0x00 && data[1] == 'H' &&
+        data[2] == 'L') {
+        payload = data + 1;
+        payload_len = CONFIG_RAW_HID_REPORT_SIZE;
+    }
+
+    LOG_INF("BT - Received Raw HID report of length %i", payload_len);
+    LOG_HEXDUMP_DBG(payload, payload_len, "BT - Received Raw HID report");
+    raise_raw_hid_received_event(
+        (struct raw_hid_received_event){.data = payload, .length = payload_len});
 
     return len;
 }

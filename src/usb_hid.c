@@ -35,9 +35,19 @@ static int set_report_cb(const struct device *dev, struct usb_setup_packet *setu
         return -ENOTSUP;
     }
 
-    LOG_INF("USB - Received Raw HID report of length %i", *len);
-    LOG_HEXDUMP_DBG(*data, *len, "USB - Received Raw HID report");
-    raise_raw_hid_received_event((struct raw_hid_received_event){.data = *data, .length = *len});
+    uint8_t *payload = *data;
+    int32_t payload_len = *len;
+
+    if (*len == CONFIG_RAW_HID_REPORT_SIZE + 1 && (*data)[0] == 0x00 &&
+        (*data)[1] == 'H' && (*data)[2] == 'L') {
+        payload = *data + 1;
+        payload_len = CONFIG_RAW_HID_REPORT_SIZE;
+    }
+
+    LOG_INF("USB - Received Raw HID report of length %i", payload_len);
+    LOG_HEXDUMP_DBG(payload, payload_len, "USB - Received Raw HID report");
+    raise_raw_hid_received_event(
+        (struct raw_hid_received_event){.data = payload, .length = payload_len});
 
     return 0;
 }

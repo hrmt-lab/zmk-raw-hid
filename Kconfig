@@ -13,7 +13,7 @@ config RAW_HID_USAGE
 
 config RAW_HID_REPORT_SIZE
     int "Raw HID Report Size"
-    default 32
+    default 64
 
 config RAW_HID_DEVICE
     string "Raw HID Device"
