@@ -20,16 +20,16 @@ manifest:
   remotes:
     - name: zmkfirmware
       url-base: https://github.com/zmkfirmware
-    - name: zzeneg # <-- new entry
-      url-base: https://github.com/zzeneg
+    - name: hrmt-lab # <-- new entry
+      url-base: https://github.com/hrmt-lab
   projects:
     - name: zmk
       remote: zmkfirmware
       revision: main
       import: app/west.yml
     - name: zmk-raw-hid # <-- new entry
-      remote: zzeneg
-      revision: main
+      remote: hrmt-lab
+      revision: custom/raw-hid-custom
   self:
     path: config
 ```
