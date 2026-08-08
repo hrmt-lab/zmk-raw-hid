@@ -3,16 +3,35 @@
 
 #include <zmk/usb.h>
 
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
+/* Matches the BLE queue depth in hog.c. A single key press can raise several
+ * uplinks back to back (for example KEY_PRESS plus HOST_ACTION), and the USB
+ * interrupt IN endpoint accepts only one report at a time. */
+#define RAW_HID_USB_QUEUE_DEPTH 8
+#define RAW_HID_USB_RETRY_DELAY_MS 10
+/* Longest we assume a handed-off transfer can take before in_ready_cb runs. */
+#define RAW_HID_USB_TX_TIMEOUT_MS 30
+
 static const struct device *raw_hid_dev;
 
 static K_SEM_DEFINE(hid_sem, 1, 1);
+K_MSGQ_DEFINE(raw_usb_msgq, CONFIG_RAW_HID_REPORT_SIZE, RAW_HID_USB_QUEUE_DEPTH, 4);
+/* Owned by the send work handler until in_ready_cb reports the transfer done. */
 static uint8_t report[CONFIG_RAW_HID_REPORT_SIZE];
+static bool report_pending;
+static int64_t tx_deadline;
 
-static void in_ready_cb(const struct device *dev) { k_sem_give(&hid_sem); }
+static void raw_usb_send_work_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(raw_usb_send_work, raw_usb_send_work_handler);
+
+static void in_ready_cb(const struct device *dev) {
+    k_sem_give(&hid_sem);
+    k_work_reschedule(&raw_usb_send_work, K_NO_WAIT);
+}
 
 #define HID_GET_REPORT_TYPE_MASK 0xff00
 #define HID_GET_REPORT_ID_MASK 0x00ff
@@ -58,19 +77,71 @@ static const struct hid_ops ops = {
     .set_report = set_report_cb,
 };
 
-static void send_report(const uint8_t *data, uint8_t len) {
-    k_sem_take(&hid_sem, K_MSEC(30));
+static void raw_usb_send_work_handler(struct k_work *work) {
+    ARG_UNUSED(work);
 
-    LOG_INF("USB - Sending Raw HID report of length %i", len);
-    memset(report, 0, sizeof(report));
-    memcpy(report, data, MIN(len, sizeof(report)));
+    if (k_sem_take(&hid_sem, K_NO_WAIT) != 0) {
+        const int64_t remaining = tx_deadline - k_uptime_get();
+        if (remaining > 0) {
+            /* A transfer is still in flight; in_ready_cb resubmits this work
+             * as soon as it completes. Re-arm the timeout as a safety net. */
+            k_work_reschedule(&raw_usb_send_work, K_MSEC(remaining));
+            return;
+        }
+
+        /* The completion callback never arrived, for example because the host
+         * stopped polling or the cable was pulled. Recover the semaphore
+         * instead of wedging the queue for good. */
+        LOG_WRN("USB - Raw HID transfer did not complete in %d ms; recovering",
+                RAW_HID_USB_TX_TIMEOUT_MS);
+        k_sem_give(&hid_sem);
+        k_work_reschedule(&raw_usb_send_work, K_NO_WAIT);
+        return;
+    }
+
+    if (!report_pending) {
+        if (k_msgq_get(&raw_usb_msgq, report, K_NO_WAIT) != 0) {
+            k_sem_give(&hid_sem);
+            return;
+        }
+        report_pending = true;
+    }
+
+    if (!zmk_usb_is_hid_ready()) {
+        k_sem_give(&hid_sem);
+        k_work_reschedule(&raw_usb_send_work, K_MSEC(RAW_HID_USB_RETRY_DELAY_MS));
+        return;
+    }
+
+    LOG_INF("USB - Sending Raw HID report type 0x%02x", report[3]);
     LOG_HEXDUMP_DBG(report, CONFIG_RAW_HID_REPORT_SIZE, "USB - Sending Raw HID report");
 
     int err = hid_int_ep_write(raw_hid_dev, report, CONFIG_RAW_HID_REPORT_SIZE, NULL);
     if (err) {
         LOG_ERR("Failed to send report: %i", err);
         k_sem_give(&hid_sem);
+        k_work_reschedule(&raw_usb_send_work, K_MSEC(RAW_HID_USB_RETRY_DELAY_MS));
+        return;
     }
+
+    /* The USB stack owns report[] until in_ready_cb releases hid_sem. */
+    report_pending = false;
+    tx_deadline = k_uptime_get() + RAW_HID_USB_TX_TIMEOUT_MS;
+    k_work_reschedule(&raw_usb_send_work, K_MSEC(RAW_HID_USB_TX_TIMEOUT_MS));
+}
+
+static void send_report(const uint8_t *data, uint8_t len) {
+    uint8_t queued_report[CONFIG_RAW_HID_REPORT_SIZE] = {0};
+
+    memcpy(queued_report, data, MIN(len, sizeof(queued_report)));
+
+    int err = k_msgq_put(&raw_usb_msgq, queued_report, K_NO_WAIT);
+    if (err) {
+        LOG_WRN("USB - Raw HID send queue full, dropping type 0x%02x: %d", queued_report[3], err);
+        return;
+    }
+
+    k_work_reschedule(&raw_usb_send_work, K_NO_WAIT);
 }
 
 static int raw_hid_sent_event_listener(const zmk_event_t *eh) {
