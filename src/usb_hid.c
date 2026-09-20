@@ -15,6 +15,9 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define RAW_HID_USB_RETRY_DELAY_MS 10
 /* Longest we assume a handed-off transfer can take before in_ready_cb runs. */
 #define RAW_HID_USB_TX_TIMEOUT_MS 30
+/* How long to keep retrying while the USB HID endpoint is unavailable. Uplinks
+ * are best-effort, so give up instead of rescheduling this work forever. */
+#define RAW_HID_USB_NOT_READY_TIMEOUT_MS 1000
 
 static const struct device *raw_hid_dev;
 
@@ -24,6 +27,7 @@ K_MSGQ_DEFINE(raw_usb_msgq, CONFIG_RAW_HID_REPORT_SIZE, RAW_HID_USB_QUEUE_DEPTH,
 static uint8_t report[CONFIG_RAW_HID_REPORT_SIZE];
 static bool report_pending;
 static int64_t tx_deadline;
+static int64_t not_ready_since;
 
 static void raw_usb_send_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(raw_usb_send_work, raw_usb_send_work_handler);
@@ -77,8 +81,26 @@ static const struct hid_ops ops = {
     .set_report = set_report_cb,
 };
 
+static void drop_queued_reports(void) {
+    uint8_t discard[CONFIG_RAW_HID_REPORT_SIZE];
+
+    while (k_msgq_get(&raw_usb_msgq, discard, K_NO_WAIT) == 0) {
+    }
+    report_pending = false;
+    not_ready_since = 0;
+}
+
 static void raw_usb_send_work_handler(struct k_work *work) {
     ARG_UNUSED(work);
+
+    if (raw_hid_dev == NULL) {
+        /* Built without the USB Raw HID interface (no raw_hid_adapter shield,
+         * so CONFIG_USB_HID_DEVICE_COUNT leaves HID_1 undefined). Nothing can
+         * be sent over USB; drop whatever was queued rather than dereference
+         * a NULL device below. */
+        drop_queued_reports();
+        return;
+    }
 
     if (k_sem_take(&hid_sem, K_NO_WAIT) != 0) {
         const int64_t remaining = tx_deadline - k_uptime_get();
@@ -108,10 +130,27 @@ static void raw_usb_send_work_handler(struct k_work *work) {
     }
 
     if (!zmk_usb_is_hid_ready()) {
+        const int64_t now = k_uptime_get();
+
+        if (not_ready_since == 0) {
+            not_ready_since = now;
+        } else if (now - not_ready_since > RAW_HID_USB_NOT_READY_TIMEOUT_MS) {
+            /* The cable is out, or the host never configured the interface.
+             * Retrying at RAW_HID_USB_RETRY_DELAY_MS forever would keep this
+             * work item running on the system workqueue for as long as the
+             * device is up. */
+            LOG_DBG("USB - HID endpoint unavailable; dropping queued reports");
+            drop_queued_reports();
+            k_sem_give(&hid_sem);
+            return;
+        }
+
         k_sem_give(&hid_sem);
         k_work_reschedule(&raw_usb_send_work, K_MSEC(RAW_HID_USB_RETRY_DELAY_MS));
         return;
     }
+
+    not_ready_since = 0;
 
     LOG_INF("USB - Sending Raw HID report type 0x%02x", report[3]);
     LOG_HEXDUMP_DBG(report, CONFIG_RAW_HID_REPORT_SIZE, "USB - Sending Raw HID report");
@@ -132,6 +171,12 @@ static void raw_usb_send_work_handler(struct k_work *work) {
 
 static void send_report(const uint8_t *data, uint8_t len) {
     uint8_t queued_report[CONFIG_RAW_HID_REPORT_SIZE] = {0};
+
+    if (raw_hid_dev == NULL || !zmk_usb_is_hid_ready()) {
+        /* Best-effort: a packet the host cannot receive is dropped here rather
+         * than filling the queue and driving the retry loop. */
+        return;
+    }
 
     memcpy(queued_report, data, MIN(len, sizeof(queued_report)));
 
