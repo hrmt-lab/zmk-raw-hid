@@ -50,6 +50,15 @@ static struct hids_report raw_hid_report_input = {
 
 static uint8_t ctrl_point;
 
+/* Last report seen in each direction. HOGP hosts read every Report
+ * characteristic while they build the HID device; a characteristic that
+ * advertises BT_GATT_CHRC_READ but has a NULL read callback answers
+ * ATT_ERROR_READ_NOT_PERMITTED, because bt_gatt_check_perm() rejects any
+ * readable attribute whose attr->read is NULL. ZMK's own hog.c backs every
+ * report characteristic with a real read callback; match that here. */
+static uint8_t last_input_report[CONFIG_RAW_HID_REPORT_SIZE];
+static uint8_t last_output_report[CONFIG_RAW_HID_REPORT_SIZE];
+
 static K_SEM_DEFINE(hid_sem, 1, 1);
 K_MSGQ_DEFINE(raw_hog_msgq, CONFIG_RAW_HID_REPORT_SIZE, 8, 4);
 static uint8_t report[CONFIG_RAW_HID_REPORT_SIZE];
@@ -94,6 +103,9 @@ static ssize_t write_hids_raw_hid_report(struct bt_conn *conn, const struct bt_g
         payload_len = CONFIG_RAW_HID_REPORT_SIZE;
     }
 
+    memset(last_output_report, 0, sizeof(last_output_report));
+    memcpy(last_output_report, payload, MIN(payload_len, sizeof(last_output_report)));
+
     LOG_INF("BT - Received Raw HID report of length %i", payload_len);
     LOG_HEXDUMP_DBG(payload, payload_len, "BT - Received Raw HID report");
     raise_raw_hid_received_event(
@@ -115,6 +127,20 @@ static ssize_t write_ctrl_point(struct bt_conn *conn, const struct bt_gatt_attr 
     return len;
 }
 
+static ssize_t read_hids_raw_hid_input_report(struct bt_conn *conn,
+                                              const struct bt_gatt_attr *attr, void *buf,
+                                              uint16_t len, uint16_t offset) {
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, last_input_report,
+                             sizeof(last_input_report));
+}
+
+static ssize_t read_hids_raw_hid_output_report(struct bt_conn *conn,
+                                               const struct bt_gatt_attr *attr, void *buf,
+                                               uint16_t len, uint16_t offset) {
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, last_output_report,
+                             sizeof(last_output_report));
+}
+
 /* HID Service Declaration */
 BT_GATT_SERVICE_DEFINE(
     raw_hog_svc, BT_GATT_PRIMARY_SERVICE(BT_UUID_HIDS),
@@ -127,7 +153,7 @@ BT_GATT_SERVICE_DEFINE(
 
     // send to host
     BT_GATT_CHARACTERISTIC(BT_UUID_HIDS_REPORT, BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_READ_ENCRYPT, NULL, NULL, NULL),
+                           BT_GATT_PERM_READ_ENCRYPT, read_hids_raw_hid_input_report, NULL, NULL),
     BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT),
     BT_GATT_DESCRIPTOR(BT_UUID_HIDS_REPORT_REF, BT_GATT_PERM_READ_ENCRYPT, read_hids_report_ref,
                        NULL, &raw_hid_report_input),
@@ -135,8 +161,8 @@ BT_GATT_SERVICE_DEFINE(
     // receive from host
     BT_GATT_CHARACTERISTIC(BT_UUID_HIDS_REPORT,
                            BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
-                           BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT, NULL,
-                           write_hids_raw_hid_report, NULL),
+                           BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT,
+                           read_hids_raw_hid_output_report, write_hids_raw_hid_report, NULL),
     BT_GATT_DESCRIPTOR(BT_UUID_HIDS_REPORT_REF, BT_GATT_PERM_READ_ENCRYPT, read_hids_report_ref,
                        NULL, &raw_hid_report_output),
 
@@ -164,6 +190,8 @@ static void raw_hog_send_work_handler(struct k_work *work) {
         k_work_submit_to_queue(&raw_hog_work_q, &raw_hog_send_work);
         return;
     }
+
+    memcpy(last_input_report, report, sizeof(last_input_report));
 
     LOG_INF("BT - Sending Raw HID report type 0x%02x", report[3]);
     LOG_HEXDUMP_DBG(report, CONFIG_RAW_HID_REPORT_SIZE, "BT - Sending Raw HID report");
